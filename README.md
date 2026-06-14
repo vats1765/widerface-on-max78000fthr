@@ -202,8 +202,9 @@ for further training.
 
 ---
 
-## Reports
+## Reports & presentation
 
+* `presentation/Group32_WIDERFACE_on_MAX78000FTHR.pdf` — the final project presentation (ETH Zürich, *ML on Microcontrollers*).
 * `analysis/report_facedet_max78000.md` — full technical write-up.
 * `analysis/report_v2_kaggle_training.md` — the v2 training study.
 
