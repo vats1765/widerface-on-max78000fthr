@@ -1,0 +1,22 @@
+---
+# Cosine annealing for QAT FINE-TUNING from a near-converged checkpoint.
+# 10x lower than the warm-start cosine (cosine_lr_facedet.yaml).
+#
+# With --lr 3e-5 --head-lr-mult 3.33 (and train.py's per-group eta_min patch):
+#   backbone: 3e-5 -> 3e-6     (CosineAnnealingLR with eta_min=3e-6)
+#   heads:   ~1e-4 -> 1e-5     (3.33x mult preserved at the floor too)
+#
+# T_max=20 because fine-tuning a near-optimal QAT checkpoint typically only
+# needs the steep part of the curve to lock in gains.
+lr_schedulers:
+  cosine_lr:
+    class: CosineAnnealingLR
+    T_max: 20
+    eta_min: 0.000003
+
+policies:
+  - lr_scheduler:
+      instance_name: cosine_lr
+    starting_epoch: 0
+    ending_epoch: 20
+    frequency: 1

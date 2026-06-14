@@ -1,0 +1,7 @@
+---
+# QAT policy for fine-tuning from an existing QAT checkpoint.
+# start_epoch: 0 ensures fake-quantisation is active from the very first fine-tuning epoch
+# (the loaded checkpoint already has BN fused; initiate_qat is called immediately at load time).
+start_epoch: 0
+weight_bits: 8
+shift_quantile: 0.995

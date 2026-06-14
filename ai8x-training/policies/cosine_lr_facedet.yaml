@@ -1,0 +1,20 @@
+---
+# Cosine annealing LR schedule for ai85tinierssdfacev2 QAT fine-tuning.
+# LR decays from the optimizer's initial LR (set via --lr) down to eta_min
+# following a cosine curve over T_max epochs.
+#
+# With --lr 3e-3 --head-lr-mult 3.33:
+#   backbone: 3e-3 -> 3e-5
+#   heads:   ~1e-2 -> 3e-5  (both converge to same floor)
+lr_schedulers:
+  cosine_lr:
+    class: CosineAnnealingLR
+    T_max: 30
+    eta_min: 0.00003
+
+policies:
+  - lr_scheduler:
+      instance_name: cosine_lr
+    starting_epoch: 0
+    ending_epoch: 30
+    frequency: 1

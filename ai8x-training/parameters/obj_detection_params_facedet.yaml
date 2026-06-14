@@ -1,0 +1,23 @@
+---
+# Object-detection params for WiderFace face detection.
+#
+# Changes vs original:
+#   - min_score: 0.75 -> 0.05  (standard WiderFace eval threshold; was hiding
+#     real mAP progress during training-time validation. Firmware-side
+#     threshold for deployment is set separately in post_process.c.)
+#   - max_overlap: 0.3 -> 0.5  (don't suppress nearby distinct faces in
+#     crowd scenes)
+#   - top_k: 20 -> 100  (allow more detections per image for crowds)
+#   - multi_box_loss.focal_alpha / focal_gamma: enable focal loss to handle
+#     the severe positive-negative imbalance from 6,230 priors vs ~5 faces
+#     per image. focal_gamma=0 falls back to standard cross-entropy.
+multi_box_loss:
+  alpha: 2
+  neg_pos_ratio: 3
+  # Focal-loss params (used by MultiBoxLoss if focal_gamma > 0):
+  focal_alpha: 0.25
+  focal_gamma: 2.0
+nms:
+  min_score: 0.05
+  max_overlap: 0.5
+  top_k: 100

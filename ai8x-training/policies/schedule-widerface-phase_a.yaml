@@ -1,0 +1,27 @@
+---
+# LR schedule for WiderFace Phase A fine-tune (30 epochs, LR start 5e-5).
+# Pattern mirrors policies/schedule-faceid.yaml (official ai8x-training example).
+#
+# Conservative LR — matches the LR that worked in the original WiderFace fine-tune.
+# An earlier attempt at LR=1e-4 destabilised the model on the harder widerface_aug
+# dataset (val mAP halved in 1 epoch). 5e-5 is the proven safe value.
+#
+# 5x drop (gamma=0.2) instead of the typical 10x drop, so the second phase LR
+# stays at 1e-5 — well above the QAT 8-bit noise floor (~1e-7) so the 15 epochs
+# of convergence actually move weights meaningfully.
+#
+# LR trajectory:
+#   Epochs  0-14 : 5e-5  (stable fine-tuning at proven-safe LR)
+#   Epochs 15-29 : 1e-5  (precision convergence — still well above QAT noise floor)
+lr_schedulers:
+  training_lr:
+    class: MultiStepLR
+    milestones: [15]
+    gamma: 0.2
+
+policies:
+  - lr_scheduler:
+      instance_name: training_lr
+    starting_epoch: 0
+    ending_epoch: 30
+    frequency: 1

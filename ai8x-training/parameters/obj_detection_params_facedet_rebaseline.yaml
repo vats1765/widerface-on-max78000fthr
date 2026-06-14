@@ -1,0 +1,22 @@
+---
+# Object-detection params for the v3 CLEAN RE-BASELINE run.
+#
+# Purpose: confirm the v3 architecture (3-anchor scale-A head, 8582 priors)
+# reaches v2 territory when trained the SAME way v2 was, changing one thing at
+# a time. So this file deliberately DISABLES focal loss (focal_gamma: 0.0 ->
+# plain cross-entropy + hard-negative mining, exactly like v2) and keeps the
+# same relaxed NMS used elsewhere.
+#
+# Do NOT re-enable focal loss here. The focal-loss path in losses/multiboxloss.py
+# stacks focal on top of hard-negative mining (they double-correct the imbalance)
+# and applies focal_alpha uniformly to all priors instead of class-dependent.
+# Both need fixing before focal is trustworthy; that is a SEPARATE later run.
+multi_box_loss:
+  alpha: 2
+  neg_pos_ratio: 3
+  focal_alpha: 0.25
+  focal_gamma: 0.0   # 0.0 == plain cross-entropy (focal OFF) -- same as v2
+nms:
+  min_score: 0.05
+  max_overlap: 0.5
+  top_k: 100

@@ -1,0 +1,8 @@
+---
+# 352x256 warm-start from the 640 FP32 checkpoint (100% weight transfer). Unlike the
+# 640->640 QAT continuation (start_epoch=1), here the INPUT RESOLUTION changes, so give
+# the network a few FP32 epochs to re-settle BN running-stats / feature scales at 352x256
+# BEFORE freezing into fake-quant. start_epoch=4 => epochs 0-3 FP32 adapt, 4+ QAT(int8).
+start_epoch: 4
+weight_bits: 8
+shift_quantile: 0.995

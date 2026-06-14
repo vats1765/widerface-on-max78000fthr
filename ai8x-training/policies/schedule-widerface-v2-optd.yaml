@@ -1,0 +1,31 @@
+---
+# LR schedule for WiderFace v2 (Option D) fine-tune from warmstart checkpoint.
+#
+# Why LR 5e-5 (not 1e-4):
+#   The aggressive new augmentation pipeline (mosaic + SSD expand+crop + CLAHE)
+#   adds significant gradient noise. The earlier Phase A attempt at 1e-4
+#   destabilised even the plain-flip pipeline (val mAP halved in 1 epoch);
+#   with the new augs, the safe-bet starting LR is the proven 5e-5.
+#
+# Why 2-step (not cosine):
+#   The architecture is partly fresh-init (loc/cl_fire4, loc/cl_fire10) on top
+#   of warm-started backbone weights. The fresh layers need >5 epochs at the
+#   high LR to find a reasonable initialisation; then the backbone settles in
+#   at the lower LR.
+#
+# LR trajectory:
+#   Epochs  0-14 : 5e-5  (fresh-head warmup + backbone adaptation to new
+#                        spatial flow: fire5 maxpool, fire6/7 widened at 28x21)
+#   Epochs 15-29 : 1e-5  (precision convergence, well above QAT noise floor)
+lr_schedulers:
+  training_lr:
+    class: MultiStepLR
+    milestones: [15]
+    gamma: 0.2
+
+policies:
+  - lr_scheduler:
+      instance_name: training_lr
+    starting_epoch: 0
+    ending_epoch: 30
+    frequency: 1

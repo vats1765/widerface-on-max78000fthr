@@ -1,0 +1,20 @@
+---
+# Cosine annealing for from-scratch training, floored at 1e-4 (NOT 1e-5).
+# Used by the EResFD-lite32 run (user requested 1e-3 -> 1e-4 only).
+#
+# With --lr 1e-3 over the 100-epoch run:
+#   lr: 1e-3 -> 1e-4 (CosineAnnealingLR, eta_min=1e-4)
+# A higher floor keeps weights updating meaningfully through the late QAT epochs
+# (50-99) rather than crawling near 1e-5.
+lr_schedulers:
+  cosine_lr:
+    class: CosineAnnealingLR
+    T_max: 100
+    eta_min: 0.0001
+
+policies:
+  - lr_scheduler:
+      instance_name: cosine_lr
+    starting_epoch: 0
+    ending_epoch: 100
+    frequency: 1

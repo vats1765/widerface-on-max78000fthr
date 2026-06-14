@@ -1,0 +1,35 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.ipynb_checkpoints/
+.venv/
+venv/
+env/
+
+# --- Datasets (download / prepare locally; never committed) ---
+**/datasets/widerface/
+**/datasets/widerface_*/
+**/data/widerface*/
+*.zip
+*.tar.gz
+
+# --- Embedded (MSDK) build artifacts ---
+**/build/
+**/obj/
+**/bin/
+*.o
+*.elf
+*.bin
+*.map
+*.d
+*.lst
+*.dump
+
+# --- ai8xize.py generation logs (can be tens of MB) ---
+**/log.txt
+
+# --- Misc ---
+.DS_Store
+*.swp
+nohup.out

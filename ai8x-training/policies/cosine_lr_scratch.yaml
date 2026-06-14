@@ -1,0 +1,20 @@
+---
+# Cosine annealing for FROM-SCRATCH training (random init, 100 epochs).
+# Backbone LR floor 1e-5 stays above the 8-bit QAT noise floor, so weights
+# still update meaningfully after fake-quant kicks in at epoch 50.
+#
+# With --lr 1e-3 --head-lr-mult 3.33 (and train.py's per-group eta_min patch):
+#   backbone: 1e-3 -> 1e-5     (CosineAnnealingLR with eta_min=1e-5)
+#   heads:   ~3.3e-3 -> 3.3e-5 (3.33x mult preserved at the floor too)
+lr_schedulers:
+  cosine_lr:
+    class: CosineAnnealingLR
+    T_max: 100
+    eta_min: 0.00001
+
+policies:
+  - lr_scheduler:
+      instance_name: cosine_lr
+    starting_epoch: 0
+    ending_epoch: 100
+    frequency: 1

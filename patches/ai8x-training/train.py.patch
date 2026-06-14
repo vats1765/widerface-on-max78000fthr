@@ -1,0 +1,275 @@
+diff --git a/train.py b/train.py
+index 21514df..8b3a258 100755
+--- a/train.py
++++ b/train.py
+@@ -83,6 +83,11 @@ except (ModuleNotFoundError, AttributeError):
+     pass
+ 
+ import torch
++_otl=torch.load
++def _torch_load_compat(*a,**k):
++    k.setdefault('weights_only',False)
++    return _otl(*a,**k)
++torch.load=_torch_load_compat
+ import torch.distributed
+ import torch.optim
+ import torch.utils.data
+@@ -113,7 +118,8 @@ import yamlwriter
+ from losses.dummyloss import DummyLoss
+ from losses.multiboxloss import MultiBoxLoss
+ from nas import parse_nas_yaml
+-from utils import kd_relationbased, model_wrapper, object_detection_utils, parse_obj_detection_yaml
++from utils import (kd_objectdetection, kd_relationbased, model_wrapper,
++                   object_detection_utils, parse_obj_detection_yaml)
+ 
+ matplotlib.use("pgf")
+ 
+@@ -170,12 +176,13 @@ def main():
+     for _, _, files in sorted(os.walk('datasets')):
+         for name in sorted(files):
+             if fnmatch.fnmatch(name, '*.py'):
+-                ds = locate('datasets.' + name[:-3])
+                 try:
++                    ds = locate('datasets.' + name[:-3])
++                    if ds is None:
++                        continue
+                     supported_sources += ds.datasets
+                     dataset_names += [item['name'] for item in ds.datasets]
+-                except AttributeError:
+-                    # Skip files that don't have 'datasets' or 'datasets.name'
++                except Exception:  # noqa: BLE001  # skip datasets with missing deps
+                     pass
+ 
+     # Parse arguments
+@@ -423,10 +430,15 @@ def main():
+ 
+     # Define loss function (criterion)
+     if args.obj_detection:
++        # focal_alpha / focal_gamma are optional in the YAML; default to plain
++        # cross-entropy (focal_gamma=0) for back-compat with older configs.
++        _mbl = obj_detection_params['multi_box_loss']
+         criterion = MultiBoxLoss(priors_cxcy=model.priors_cxcy,
+-                                 alpha=obj_detection_params['multi_box_loss']['alpha'],
+-                                 neg_pos_ratio=obj_detection_params['multi_box_loss']
+-                                 ['neg_pos_ratio'], device=args.device).to(args.device)
++                                 alpha=_mbl['alpha'],
++                                 neg_pos_ratio=_mbl['neg_pos_ratio'],
++                                 focal_alpha=_mbl.get('focal_alpha', 0.25),
++                                 focal_gamma=_mbl.get('focal_gamma', 0.0),
++                                 device=args.device).to(args.device)
+     elif args.dr:
+         criterion = pml_losses.SubCenterArcFaceLoss(num_classes=args.num_classes,
+                                                     embedding_size=args.dr,
+@@ -519,6 +531,29 @@ def main():
+                                                       (start_epoch-1)
+                                                       if args.resumed_checkpoint_path
+                                                       else None, loss_optimizer)
++        # Fix per-group eta_min for CosineAnnealingLR when differential LR is active.
++        # PyTorch applies one global eta_min to all param groups; head groups should
++        # floor at eta_min * head_lr_mult to preserve the differential ratio.
++        if args.head_lr_mult != 1.0:
++            import math as _math, types as _types
++            import torch.optim.lr_scheduler as _lrs
++            for policy_list in compression_scheduler.policies.values():
++                for pol in policy_list:
++                    sched = getattr(pol, 'lr_scheduler', None)
++                    if isinstance(sched, _lrs.CosineAnnealingLR):
++                        base_eta = sched.eta_min
++                        sched._per_group_eta = [
++                            base_eta * args.head_lr_mult
++                            if pg.get('name') == 'heads' else base_eta
++                            for pg in optimizer.param_groups
++                        ]
++                        def _patched_get_lr(self):
++                            return [
++                                eta + (base - eta) *
++                                (1 + _math.cos(_math.pi * self.last_epoch / self.T_max)) / 2
++                                for base, eta in zip(self.base_lrs, self._per_group_eta)
++                            ]
++                        sched.get_lr = _types.MethodType(_patched_get_lr, sched)
+     elif compression_scheduler is None:
+         compression_scheduler = distiller.CompressionScheduler(model)
+ 
+@@ -532,7 +567,12 @@ def main():
+             teacher = apputils.load_lean_checkpoint(teacher, args.kd_resume)
+         dlw = distiller.DistillationLossWeights(args.kd_distill_wt, args.kd_student_wt,
+                                                 args.kd_teacher_wt)
+-        if args.kd_relationbased:
++        if args.obj_detection:
++            # SSD-style outputs (locs, classes_scores) — use custom OD KD policy.
++            args.kd_policy = kd_objectdetection.ObjectDetectionKDPolicy(
++                model, teacher, dlw, temperature=args.kd_temp,
++                act_mode_8bit=args.act_mode_8bit)
++        elif args.kd_relationbased:
+             args.kd_policy = kd_relationbased.RelationBasedKDPolicy(model, teacher,
+                                                                     dlw, args.act_mode_8bit)
+         else:
+@@ -816,18 +856,67 @@ def create_model(supported_models, dimensions, args, mode='default'):
+     return model
+ 
+ 
++def _split_params_for_diff_lr(model, head_lr_mult, base_lr):
++    """Split model parameters into 'backbone' and 'heads' groups for
++    differential learning rate. Heads are identified by 'pred_convs.' in the
++    parameter name (the SSD prediction-head submodule used by
++    ai85tinierssdface and ai85tinierssdfacev2).
++
++    Returns either a single iterable (uniform LR case, head_lr_mult == 1.0)
++    or a list of param-group dicts (differential LR case).
++    """
++    if head_lr_mult == 1.0:
++        return list(model.parameters())
++
++    backbone_params, head_params = [], []
++    head_param_names = []
++    for name, p in model.named_parameters():
++        if not p.requires_grad:
++            continue
++        if 'pred_convs.' in name:
++            head_params.append(p)
++            head_param_names.append(name)
++        else:
++            backbone_params.append(p)
++
++    if msglogger is not None:
++        msglogger.info(
++            'Differential LR: %d backbone params at lr=%.2e, '
++            '%d head params at lr=%.2e (mult=%.2f)',
++            len(backbone_params), base_lr,
++            len(head_params), base_lr * head_lr_mult, head_lr_mult,
++        )
++        if not head_params:
++            msglogger.warning(
++                '--head-lr-mult was set but no "pred_convs." params were found '
++                'in the model. All params will use the backbone LR.')
++
++    return [
++        {'params': backbone_params, 'lr': base_lr,                  'name': 'backbone'},
++        {'params': head_params,     'lr': base_lr * head_lr_mult,   'name': 'heads'},
++    ]
++
++
+ def create_optimizer(model, args):
+-    """Create the optimizer"""
++    """Create the optimizer.
++
++    Supports differential LR via --head-lr-mult: when set != 1.0, detection-head
++    parameters (those containing 'pred_convs.' in their name) get base_lr *
++    head_lr_mult while the rest of the model uses base_lr.
++    """
++    head_lr_mult = getattr(args, 'head_lr_mult', 1.0)
++    params = _split_params_for_diff_lr(model, head_lr_mult, args.lr)
++
+     if args.optimizer.lower() == 'sgd':
+-        optimizer = torch.optim.SGD(model.parameters(), lr=args.lr, momentum=args.momentum,
++        optimizer = torch.optim.SGD(params, lr=args.lr, momentum=args.momentum,
+                                     weight_decay=args.weight_decay)
+     elif args.optimizer.lower() == 'adam':
+-        optimizer = torch.optim.Adam(model.parameters(), lr=args.lr,
++        optimizer = torch.optim.Adam(params, lr=args.lr,
+                                      weight_decay=args.weight_decay)
+     else:
+         assert msglogger is not None
+         msglogger.info('Unknown optimizer type: %s. SGD is set as optimizer!!!', args.optimizer)
+-        optimizer = torch.optim.SGD(model.parameters(), lr=args.lr, momentum=args.momentum,
++        optimizer = torch.optim.SGD(params, lr=args.lr, momentum=args.momentum,
+                                     weight_decay=args.weight_decay)
+     return optimizer
+ 
+@@ -901,7 +990,19 @@ def train(train_loader, model, criterion, optimizer, epoch,
+         data_time.add(time.time() - end)
+ 
+         if args.obj_detection:
+-            inputs = inputs.to(args.device)
++            # Dual-view KD (widerface_dualkd_640gray): the loader yields `inputs` as a
++            # (student_view, teacher_view) tuple. Move both to device, stash the
++            # high-res teacher view where the KD teacher's forward() reads it (same
++            # process + iteration), then continue with the student view only so the
++            # student/loss/validate paths are completely unchanged. Plain (single-tensor)
++            # batches set the stash to None so the teacher falls back to its own arg.
++            if isinstance(inputs, (list, tuple)):
++                student_view, teacher_view = inputs
++                inputs = student_view.to(args.device)
++                ai8x.kd_teacher_input = teacher_view.to(args.device)
++            else:
++                inputs = inputs.to(args.device)
++                ai8x.kd_teacher_input = None
+             target = tuple()
+             for target_idx in range(len(target_temp[0])):
+                 temp_list = [elem[target_idx].to(args.device) for elem in target_temp]
+@@ -930,6 +1031,11 @@ def train(train_loader, model, criterion, optimizer, epoch,
+         else:
+             output = args.kd_policy.forward(inputs)
+ 
++        # The dual-view teacher view (if any) has been consumed by the KD forward above;
++        # clear the stash so it never lingers on the GPU through validation or is read
++        # stale by a later call.
++        ai8x.kd_teacher_input = None
++
+         if args.out_fold_ratio != 1:
+             output = ai8x.unfold_batch(output, args.out_fold_ratio)
+ 
+@@ -1201,38 +1307,31 @@ def _validate(data_loader, model, criterion, loggers, args, epoch=-1, tflogger=N
+                                          max_overlap=obj_detection_params['nms']['max_overlap'],
+                                          top_k=obj_detection_params['nms']['top_k'])
+ 
+-                    # Filter images with only background box
+-                    filtered_list = list(
+-                        filter(lambda elem: not (len(elem[1]) == 1 and elem[1][0] == 0),
+-                               zip(det_boxes_batch, det_labels_batch, det_scores_batch))
+-                    )
+-
+-                    # Update mAP Calculator
+-                    if filtered_list:
+-                        filtered_all_images_boxes, filtered_all_images_labels, \
+-                            filtered_all_images_scores = zip(*filtered_list)
+-
+-                        # mAP calculator uses 0-indexed class labels
+-                        filtered_all_images_labels = [e - 1 for e in filtered_all_images_labels]
+-
+-                        # Prepare truths
+-                        boxes = torch.cat(target[0])
+-                        labels = torch.cat(labels_list_for_map)
+-
+-                        gt = [{'boxes': boxes, 'labels': labels}]
+-
+-                        # Prepare predictions
+-                        pred_boxes = torch.cat(filtered_all_images_boxes)
+-                        pred_scores = torch.cat(filtered_all_images_scores)
+-                        pred_labels = torch.cat(filtered_all_images_labels)
+-
+-                        preds = [
+-                            {'boxes': pred_boxes, 'scores': pred_scores, 'labels': pred_labels}
+-                        ]
+-
+-                        # Update mAP calculator
+-                        map_calculator.update(preds=preds, target=gt)
+-                        have_mAP = True
++                    # Build ONE (pred, gt) dict PER IMAGE. torchmetrics'
++                    # MeanAveragePrecision matches preds to targets positionally,
++                    # so the previous implementation -- which torch.cat'd every
++                    # image in the batch into a single dict -- mixed boxes across
++                    # images and corrupted the metric (and therefore is_best /
++                    # best-checkpoint selection). Images whose only detection is
++                    # the background sentinel (label 0) contribute an empty
++                    # prediction; their ground-truth boxes still count as misses.
++                    preds, gt = [], []
++                    for img_i in range(len(target[0])):
++                        db = det_boxes_batch[img_i]
++                        dl = det_labels_batch[img_i]
++                        ds = det_scores_batch[img_i]
++                        if len(dl) == 1 and int(dl[0]) == 0:
++                            db = db.new_zeros((0, 4))
++                            ds = ds.new_zeros((0,))
++                            dl = dl.new_zeros((0,), dtype=dl.dtype)
++                        else:
++                            dl = dl - 1  # mAP calculator uses 0-indexed labels
++                        preds.append({'boxes': db, 'scores': ds, 'labels': dl})
++                        gt.append({'boxes': target[0][img_i],
++                                   'labels': labels_list_for_map[img_i]})
++
++                    map_calculator.update(preds=preds, target=gt)
++                    have_mAP = True
+             else:
+                 inputs, target = inputs.to(args.device), target_temp.to(args.device)
+                 # compute output from model

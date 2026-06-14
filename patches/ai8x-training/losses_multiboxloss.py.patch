@@ -1,0 +1,70 @@
+diff --git a/losses/multiboxloss.py b/losses/multiboxloss.py
+index f7c64ab..8ff20a1 100644
+--- a/losses/multiboxloss.py
++++ b/losses/multiboxloss.py
+@@ -50,7 +50,8 @@ class MultiBoxLoss(nn.Module):
+         SSD paper (Liu, W. et al. (2016). SSD: Single Shot MultiBox Detector,
+         https://doi.org/10.1007/978-3-319-46448-0_2)
+     """
+-    def __init__(self, priors_cxcy, threshold=0.5, neg_pos_ratio=3, alpha=1., device='cpu'):
++    def __init__(self, priors_cxcy, threshold=0.5, neg_pos_ratio=3, alpha=1.,
++                 focal_alpha=0.25, focal_gamma=0.0, device='cpu'):
+         super().__init__()
+         self.priors_cxcy = priors_cxcy
+         self.priors_xy = obj_det_utils.cxcy_to_xy(priors_cxcy)
+@@ -58,11 +59,40 @@ class MultiBoxLoss(nn.Module):
+         self.neg_pos_ratio = neg_pos_ratio
+         self.alpha = alpha
+ 
++        # Focal-loss params for the confidence head. focal_gamma=0 falls back
++        # to plain cross-entropy (== existing behaviour). focal_gamma=2.0 with
++        # focal_alpha=0.25 are the Lin et al. (RetinaNet) defaults that help
++        # with severe pos/neg imbalance (we have 6,230 priors vs ~5 faces).
++        self.focal_alpha = focal_alpha
++        self.focal_gamma = focal_gamma
++
+         self.smooth_l1 = nn.SmoothL1Loss(reduction='mean')
+         self.cross_entropy = nn.CrossEntropyLoss(reduction='none')
+ 
+         self.device = device
+ 
++    def _conf_loss_per_prior(self, predicted_scores_flat, true_classes_flat):
++        """Per-prior confidence loss. Uses focal loss if focal_gamma > 0,
++        else plain cross-entropy (existing behaviour).
++
++        predicted_scores_flat : (N*priors, n_classes) raw logits
++        true_classes_flat     : (N*priors,) int64 class indices
++        returns               : (N*priors,) per-prior loss
++        """
++        if self.focal_gamma <= 0:
++            return self.cross_entropy(predicted_scores_flat, true_classes_flat)
++
++        # Focal loss: -alpha * (1 - p_t)^gamma * log(p_t)
++        # p_t is the predicted softmax probability of the TRUE class.
++        # NOTE: don't use clamp_() on .exp() output -- it's an in-place op on
++        # ExpBackward0's saved tensor which breaks autograd. Plain .clamp() is
++        # fine but actually unnecessary: log_softmax + exp keeps pt in (0, 1].
++        log_probs = nn.functional.log_softmax(predicted_scores_flat, dim=-1)
++        log_pt = log_probs.gather(1, true_classes_flat.unsqueeze(1)).squeeze(1)
++        pt = log_pt.exp()
++        focal_weight = self.focal_alpha * (1.0 - pt).pow(self.focal_gamma)
++        return -focal_weight * log_pt
++
+     def forward(self, output, target):
+         """
+         Forward propagation.
+@@ -161,9 +191,11 @@ class MultiBoxLoss(nn.Module):
+         n_positives = positive_priors.sum(dim=1)  # (N)
+         n_hard_negatives = self.neg_pos_ratio * n_positives  # (N)
+ 
+-        # First, find the loss for all priors
+-        conf_loss_all = self.cross_entropy(predicted_scores.contiguous().view(-1, n_classes),
+-                                           true_classes.view(-1))  # (N * number_of_priors)
++        # First, find the loss for all priors (focal if focal_gamma>0, else CE)
++        conf_loss_all = self._conf_loss_per_prior(
++            predicted_scores.contiguous().view(-1, n_classes),
++            true_classes.view(-1),
++        )  # (N * number_of_priors)
+         conf_loss_all = conf_loss_all.view(batch_size, n_priors)  # (N, number_of_priors)
+ 
+         # LOCALIZATION LOSS

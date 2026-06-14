@@ -1,0 +1,11 @@
+---
+# QAT policy for FROM-SCRATCH training.
+# First 50 epochs train pure FP32 — the model learns features and box
+# regression without quantisation noise polluting the early gradients.
+# At epoch 50 the cosine LR is around 5e-4 (halfway down the curve), which
+# is still hot enough to absorb the introduction of fake-quantisation but
+# cold enough not to oscillate. The remaining 50 epochs settle into a
+# quant-aware minimum.
+start_epoch: 50
+weight_bits: 8
+shift_quantile: 0.995

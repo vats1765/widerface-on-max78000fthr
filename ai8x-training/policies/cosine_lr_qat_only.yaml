@@ -1,0 +1,24 @@
+---
+# Cosine LR schedule for v2 QAT fine-tune from qat_best (epoch 81 mAP@0.5
+# Easy 13.22% / Medium 6.31% / Hard 4.15%).
+#
+# With --lr 1e-3 --head-lr-mult 3.33 (and train.py's per-group eta_min patch):
+#   backbone: 1e-3 -> 3e-5
+#   heads:   ~3.33e-3 -> ~1e-4
+#
+# eta_min bumped 1e-5 -> 3e-5 because focal loss damps gradients on confident
+# predictions by (1-pt)^gamma. At 1e-5 floor x focal damping, late-epoch
+# weights barely move. 3e-5 keeps the hard-example gradient signal effective
+# in the last 10 epochs (where WiderFace Hard subset gains typically come).
+lr_schedulers:
+  cosine_lr:
+    class: CosineAnnealingLR
+    T_max: 50
+    eta_min: 0.00003
+
+policies:
+  - lr_scheduler:
+      instance_name: cosine_lr
+    starting_epoch: 0
+    ending_epoch: 50
+    frequency: 1

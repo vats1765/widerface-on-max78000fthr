@@ -1,0 +1,343 @@
+---
+# EResFD-lite — MAX78000 fit-check config (report §16). 4-scale standard-conv
+# detector + shallow top-down FPN (3x ConvTranspose2d up + 3x eltwise-add merge).
+# Detection feature maps: p2 56x40 (s4), p3 28x20 (s8), p4 14x10 (s16), p5 7x5 (s32).
+# Skip sources (c2/lat_c2, c3, c4, c5) are named and preserved for FPN merges/heads.
+arch: ai85eresfdlite
+dataset: WiderFace_FaceDetection
+
+layers:
+  # ---- Encoder ----
+  # L0 stem1: 3->24, streaming, maxpool2  (224x160 -> 112x80)
+  - out_offset: 0x4000
+    in_offset: 0x0000
+    processors: 0x0000000000000007
+    output_processors: 0x0000000000ffffff
+    operation: conv2d
+    kernel_size: 3x3
+    pad: 1
+    activate: ReLU
+    max_pool: 2
+    pool_stride: 2
+    streaming: true
+
+  # L1 stem2: 24->32, streaming, maxpool2  (112x80 -> 56x40)
+  - out_offset: 0x0000
+    in_offset: 0x4000
+    processors: 0x0000000000ffffff
+    output_processors: 0x00000000ffffffff
+    operation: conv2d
+    kernel_size: 3x3
+    pad: 1
+    activate: ReLU
+    max_pool: 2
+    pool_stride: 2
+    streaming: true
+
+  # L2 c2: 32->32  (C2, 56x40) -- preserved for lat_c2
+  - name: c2
+    out_offset: 0x5800
+    in_offset: 0x0000
+    processors: 0x00000000ffffffff
+    output_processors: 0x00000000ffffffff
+    operation: conv2d
+    kernel_size: 3x3
+    pad: 1
+    activate: ReLU
+
+  # L3 d3: 32->48, maxpool2  (56x40 -> 28x20)
+  - out_offset: 0x0000
+    in_offset: 0x5800
+    processors: 0x00000000ffffffff
+    output_processors: 0x0000ffffffffffff
+    operation: conv2d
+    kernel_size: 3x3
+    pad: 1
+    activate: ReLU
+    max_pool: 2
+    pool_stride: 2
+
+  # L4 c3: 48->48  (C3, 28x20) -- preserved for add3 + head
+  - name: c3
+    out_offset: 0x6000
+    in_offset: 0x0000
+    processors: 0x0000ffffffffffff
+    output_processors: 0x0000ffffffffffff
+    operation: conv2d
+    kernel_size: 3x3
+    pad: 1
+    activate: ReLU
+
+  # L5 d4: 48->48, maxpool2  (28x20 -> 14x10)
+  - out_offset: 0x0000
+    in_offset: 0x6000
+    processors: 0x0000ffffffffffff
+    output_processors: 0x0000ffffffffffff
+    operation: conv2d
+    kernel_size: 3x3
+    pad: 1
+    activate: ReLU
+    max_pool: 2
+    pool_stride: 2
+
+  # L6 c4: 48->48  (C4, 14x10) -- preserved for add4
+  - name: c4
+    out_offset: 0x6900
+    in_offset: 0x0000
+    processors: 0x0000ffffffffffff
+    output_processors: 0x0000ffffffffffff
+    operation: conv2d
+    kernel_size: 3x3
+    pad: 1
+    activate: ReLU
+
+  # L7 d5: 48->48, maxpool2  (14x10 -> 7x5)  (C5)
+  - name: c5
+    out_offset: 0x6c00
+    in_offset: 0x0000
+    processors: 0x0000ffffffffffff
+    output_processors: 0x0000ffffffffffff
+    operation: conv2d
+    kernel_size: 3x3
+    pad: 1
+    activate: ReLU
+    max_pool: 2
+    pool_stride: 2
+
+  # ---- Top-down FPN ----
+  # L8 lat_c2: 32->48 (1x1) from C2  (56x40)
+  - name: lat_c2
+    out_offset: 0x0000
+    in_offset: 0x5800
+    processors: 0x00000000ffffffff
+    output_processors: 0x0000ffffffffffff
+    operation: conv2d
+    kernel_size: 1x1
+    pad: 0
+    activate: ReLU
+    in_sequences: c2
+
+  # L9 up5: ConvTranspose2d 48->48 from C5  (7x5 -> 14x10)
+  - name: up5
+    out_offset: 0x3000
+    in_offset: 0x6c00
+    processors: 0x0000ffffffffffff
+    output_processors: 0x0000ffffffffffff
+    operation: ConvTranspose2d
+    kernel_size: 3x3
+    pad: 1
+    activate: none
+    in_sequences: c5
+
+  # L10 add4 = c4 + up5  (14x10)  [eltwise, free]
+  - name: add4
+    out_offset: 0x3800
+    processors: 0x0000ffffffffffff
+    output_processors: 0x0000ffffffffffff
+    operation: none
+    eltwise: add
+    in_sequences: [c4, up5]
+
+  # L11 smooth4: 48->48  (P4, 14x10)
+  - name: p4
+    out_offset: 0x0c00
+    in_offset: 0x3800
+    processors: 0x0000ffffffffffff
+    output_processors: 0x0000ffffffffffff
+    operation: conv2d
+    kernel_size: 3x3
+    pad: 1
+    activate: ReLU
+    in_sequences: add4
+
+  # L12 up4: ConvTranspose2d 48->48 from P4  (14x10 -> 28x20)
+  - name: up4
+    out_offset: 0x3000
+    in_offset: 0x0c00
+    processors: 0x0000ffffffffffff
+    output_processors: 0x0000ffffffffffff
+    operation: ConvTranspose2d
+    kernel_size: 3x3
+    pad: 1
+    activate: none
+    in_sequences: p4
+
+  # L13 add3 = c3 + up4  (28x20)
+  - name: add3
+    out_offset: 0x4000
+    processors: 0x0000ffffffffffff
+    output_processors: 0x0000ffffffffffff
+    operation: none
+    eltwise: add
+    in_sequences: [c3, up4]
+
+  # L14 smooth3: 48->48  (P3, 28x20) -- preserved for up3 + fem3
+  - name: p3
+    out_offset: 0x1800
+    in_offset: 0x4000
+    processors: 0x0000ffffffffffff
+    output_processors: 0x0000ffffffffffff
+    operation: conv2d
+    kernel_size: 3x3
+    pad: 1
+    activate: ReLU
+    in_sequences: add3
+
+  # L15 up3: ConvTranspose2d 48->48 from P3  (28x20 -> 56x40)
+  - name: up3
+    out_offset: 0x3000
+    in_offset: 0x1800
+    processors: 0x0000ffffffffffff
+    output_processors: 0x0000ffffffffffff
+    operation: ConvTranspose2d
+    kernel_size: 3x3
+    pad: 1
+    activate: none
+    in_sequences: p3
+
+  # L16 add2 = lat_c2 + up3  (56x40)
+  - name: add2
+    out_offset: 0x0000
+    processors: 0x0000ffffffffffff
+    output_processors: 0x0000ffffffffffff
+    operation: none
+    eltwise: add
+    in_sequences: [lat_c2, up3]
+
+  # L17 smooth2: 48->48  (56x40)
+  - name: smooth2
+    out_offset: 0x3000
+    in_offset: 0x0000
+    processors: 0x0000ffffffffffff
+    output_processors: 0x0000ffffffffffff
+    operation: conv2d
+    kernel_size: 3x3
+    pad: 1
+    activate: ReLU
+    in_sequences: add2
+
+  # L18 smooth5: 48->48  (P5, 7x5)
+  - name: p5
+    out_offset: 0x6c00
+    in_offset: 0x6c00
+    processors: 0x0000ffffffffffff
+    output_processors: 0x0000ffffffffffff
+    operation: conv2d
+    kernel_size: 3x3
+    pad: 1
+    activate: ReLU
+    in_sequences: c5
+
+  # L19 fem2: 48->48  (P2, 56x40)
+  - name: p2
+    out_offset: 0x0000
+    in_offset: 0x3000
+    processors: 0x0000ffffffffffff
+    output_processors: 0x0000ffffffffffff
+    operation: conv2d
+    kernel_size: 3x3
+    pad: 1
+    activate: ReLU
+    in_sequences: smooth2
+
+  # L20 fem3: 48->48  (P3 final, 28x20)
+  - name: p3f
+    out_offset: 0x4800
+    in_offset: 0x1800
+    processors: 0x0000ffffffffffff
+    output_processors: 0x0000ffffffffffff
+    operation: conv2d
+    kernel_size: 3x3
+    pad: 1
+    activate: ReLU
+    in_sequences: p3
+
+  # ---- Detection heads (loc 48->8, cls 48->4) ----
+  - name: loc_p2
+    out_offset: 0x5000
+    in_offset: 0x0000
+    processors: 0x0000ffffffffffff
+    output_processors: 0x00000000000000ff
+    operation: conv2d
+    kernel_size: 3x3
+    pad: 1
+    activate: None
+    in_sequences: p2
+    output: true
+  - name: loc_p3
+    out_offset: 0x5400
+    in_offset: 0x4800
+    processors: 0x0000ffffffffffff
+    output_processors: 0x00000000000000ff
+    operation: conv2d
+    kernel_size: 3x3
+    pad: 1
+    activate: None
+    in_sequences: p3f
+    output: true
+  - name: loc_p4
+    out_offset: 0x5600
+    in_offset: 0x0c00
+    processors: 0x0000ffffffffffff
+    output_processors: 0x00000000000000ff
+    operation: conv2d
+    kernel_size: 3x3
+    pad: 1
+    activate: None
+    in_sequences: p4
+    output: true
+  - name: loc_p5
+    out_offset: 0x5700
+    in_offset: 0x6c00
+    processors: 0x0000ffffffffffff
+    output_processors: 0x00000000000000ff
+    operation: conv2d
+    kernel_size: 3x3
+    pad: 1
+    activate: None
+    in_sequences: p5
+    output: true
+  - name: cl_p2
+    out_offset: 0x5000
+    in_offset: 0x0000
+    processors: 0x0000ffffffffffff
+    output_processors: 0x0000000000000f00
+    operation: conv2d
+    kernel_size: 3x3
+    pad: 1
+    activate: None
+    in_sequences: p2
+    output: true
+  - name: cl_p3
+    out_offset: 0x5400
+    in_offset: 0x4800
+    processors: 0x0000ffffffffffff
+    output_processors: 0x0000000000000f00
+    operation: conv2d
+    kernel_size: 3x3
+    pad: 1
+    activate: None
+    in_sequences: p3f
+    output: true
+  - name: cl_p4
+    out_offset: 0x5600
+    in_offset: 0x0c00
+    processors: 0x0000ffffffffffff
+    output_processors: 0x0000000000000f00
+    operation: conv2d
+    kernel_size: 3x3
+    pad: 1
+    activate: None
+    in_sequences: p4
+    output: true
+  - name: cl_p5
+    out_offset: 0x5700
+    in_offset: 0x6c00
+    processors: 0x0000ffffffffffff
+    output_processors: 0x0000000000000f00
+    operation: conv2d
+    kernel_size: 3x3
+    pad: 1
+    activate: None
+    in_sequences: p5
+    output: true

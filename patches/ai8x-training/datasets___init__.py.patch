@@ -1,0 +1,11 @@
+diff --git a/datasets/__init__.py b/datasets/__init__.py
+index 962c999..d80f0d0 100644
+--- a/datasets/__init__.py
++++ b/datasets/__init__.py
+@@ -11,4 +11,5 @@ Dataset package
+ """
+ from .visualize import visualize_data
+ 
+-__all__ = ['visualize_data', ]
++
++__all__ = ['visualize_data']

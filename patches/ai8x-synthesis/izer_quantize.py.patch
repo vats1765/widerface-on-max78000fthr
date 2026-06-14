@@ -1,0 +1,22 @@
+diff --git a/izer/quantize.py b/izer/quantize.py
+index 9b2c561..8362906 100644
+--- a/izer/quantize.py
++++ b/izer/quantize.py
+@@ -144,7 +144,7 @@ def convert_checkpoint(input_file, output_file, arguments):
+             if clamp_bits is None:
+                 weight_bits_name = '.'.join([layer, 'weight_bits'])
+                 if weight_bits_name in checkpoint_state:
+-                    layer_weight_bits = int(unwrap(checkpoint_state[weight_bits_name]))
++                    layer_weight_bits = int(checkpoint_state[weight_bits_name].reshape(-1)[0])
+                     if layer_weight_bits != 0:
+                         clamp_bits = layer_weight_bits
+ 
+@@ -195,7 +195,7 @@ def convert_checkpoint(input_file, output_file, arguments):
+                     torch.Tensor([CONV_DEFAULT_WEIGHT_BITS])
+                 if new_masks_dict is not None:
+                     new_masks_dict[weight_bits_name] = torch.Tensor([CONV_DEFAULT_WEIGHT_BITS])
+-            elif int(unwrap(new_checkpoint_state[weight_bits_name])) == 0:
++            elif int(new_checkpoint_state[weight_bits_name].reshape(-1)[0]) == 0:
+                 new_checkpoint_state[weight_bits_name] = \
+                     torch.Tensor([CONV_DEFAULT_WEIGHT_BITS])
+ 

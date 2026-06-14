@@ -1,0 +1,145 @@
+diff --git a/ai8x.py b/ai8x.py
+index ab82e79..26ed46b 100644
+--- a/ai8x.py
++++ b/ai8x.py
+@@ -2007,44 +2007,55 @@ def update_model(m):
+ 
+ def update_optimizer(m, optimizer):
+     """
+-    Update optimizer after model 'm' had a batchnorm fusion.
+-    This is needed to update the optimizer state_dict to match the new model parameters.
++    Rebuild the optimizer after fuse_bn_layers() removed BN params, preserving
++    multi-param-group structure (so differential learning rates like
++    --head-lr-mult survive QAT activation) and transferring per-param
++    optimizer state (Adam moments, momentum buffers, ...) for the params that
++    survived fusion.
++
++    fuse_bn_layers replaces conv.weight.data / conv.bias.data in-place — the
++    Parameter objects survive — and sets module.bn = None, dropping BN's
++    weight/bias from m.parameters(). We match old → new params by identity
++    rather than by shape, since several conv layers can legitimately share
++    shapes.
+     """
+     old_state_dict = optimizer.state_dict()
+     old_groups = optimizer.param_groups
+-    optimizer = type(optimizer)(m.parameters(), **optimizer.defaults)
+-    new_state_dict = optimizer.state_dict()
+-    groups = optimizer.param_groups
+ 
+-    for x, g in enumerate(groups):
+-        key_reduce = 0
++    # id(Parameter) -> sequential old state-dict key, in optimizer iteration order.
++    id_to_old_key = {}
++    old_key = 0
++    for g in old_groups:
+         for p in g['params']:
+-            if (len(p.shape) == 1 and p.shape[0] == 1):
+-                continue
+-            nf_keys = []
+-            for key in old_state_dict['state'].keys():
+-                sub_keys = old_state_dict['state'][key].keys()
+-                if old_groups[x]['params'][int(key)].shape == p.shape:
+-                    for y, sub_key in enumerate(sub_keys):
+-                        if y == 0:
+-                            new_state_dict['state'][key-key_reduce] = \
+-                                {sub_key: old_state_dict['state'][key][sub_key]}
+-                        else:
+-                            new_state_dict['state'][key-key_reduce][sub_key] = \
+-                                old_state_dict['state'][key][sub_key]
+-                    old_state_dict['state'].pop(key)
+-                    break
+-                nf_keys.append(key)
+-                key_reduce += 1
+-            for key in nf_keys:
+-                old_state_dict['state'].pop(key)
+-        for key in old_state_dict['param_groups'][x].keys():
+-            if key != 'params':
+-                new_state_dict['param_groups'][x][key] = \
+-                    old_state_dict['param_groups'][x][key]
+-
+-    optimizer.load_state_dict(new_state_dict)
+-    return optimizer
++            id_to_old_key[id(p)] = old_key
++            old_key += 1
++
++    surviving = {id(p) for p in m.parameters()}
++
++    # New groups: same hyperparams, filtered to surviving params.
++    new_group_dicts = []
++    for g in old_groups:
++        g_new = {k: v for k, v in g.items() if k != 'params'}
++        g_new['params'] = [p for p in g['params'] if id(p) in surviving]
++        new_group_dicts.append(g_new)
++
++    new_optimizer = type(optimizer)(new_group_dicts, **optimizer.defaults)
++
++    # Transfer state. PyTorch reassigns sequential keys (0..N-1) to params in
++    # the order they appear across the new groups.
++    transferred_state = {}
++    new_key = 0
++    for g in new_group_dicts:
++        for p in g['params']:
++            ok = id_to_old_key.get(id(p))
++            if ok is not None and ok in old_state_dict['state']:
++                transferred_state[new_key] = old_state_dict['state'][ok]
++            new_key += 1
++
++    new_state_dict = new_optimizer.state_dict()
++    new_state_dict['state'] = transferred_state
++    new_optimizer.load_state_dict(new_state_dict)
++    return new_optimizer
+ 
+ 
+ def fuse_bn_layers(m):
+@@ -2089,6 +2100,20 @@ def apply_scales(model):
+     nodes_to_search = []
+     name_prev = None
+ 
++    # Robust access to FX node meta. Older torch versions stored `meta` directly
++    # in node.__dict__; newer versions (2.4+) and any non-symbolic_trace path
++    # (torch.compile, make_fx) may not. Use the public attribute and a safe
++    # get for nn_module_stack — if either is missing the node cannot be mapped
++    # back to an nn.Module name, so skip it.
++    def _module_stack_tail(n):
++        stack = getattr(n, 'meta', None)
++        if not stack:
++            return None
++        stack = stack.get('nn_module_stack')
++        if not stack:
++            return None
++        return next(reversed(stack))
++
+     # Model graph traversal for finding the adds, concats and previous layers
+     for node in net_graph.graph.nodes:
+         name = node.format_node()
+@@ -2104,10 +2129,12 @@ def apply_scales(model):
+                 name_prev = node_prev.format_node()
+                 if any(op_name in name_prev for op_name in op_names):
+                     if node_prev in nodes_to_search:
+-                        node_prev_name = next(reversed(node_prev.__dict__['meta']
+-                                                       ['nn_module_stack']))
++                        node_prev_name = _module_stack_tail(node_prev)
++                        node_name = _module_stack_tail(node)
++                        if node_prev_name is None or node_name is None:
++                            nodes_to_search.pop(nodes_to_search.index(node_prev))
++                            continue
+                         if "torch.add" in name:
+-                            node_name = next(reversed(node.__dict__['meta']['nn_module_stack']))
+                             adds[node_prev_name] = node_name
+                         elif "torch.cat" in name:
+                             concats[node_prev_name] = str(node)
+@@ -2131,9 +2158,11 @@ def apply_scales(model):
+                 name_prev = node_prev.format_node()
+                 if any(op_name in name_prev for op_name in op_names):
+                     if node_prev in nodes_to_search:
+-                        node_prev_name = next(reversed(node_prev.__dict__['meta']
+-                                                       ['nn_module_stack']))
+-                        node_name = next(reversed(node.__dict__['meta']['nn_module_stack']))
++                        node_prev_name = _module_stack_tail(node_prev)
++                        node_name = _module_stack_tail(node)
++                        if node_prev_name is None or node_name is None:
++                            nodes_to_search.pop(nodes_to_search.index(node_prev))
++                            continue
+                         if prevs.get(str(node_name)) is None:
+                             node_prevs = []
+                             node_prevs.append(str(node_prev_name))

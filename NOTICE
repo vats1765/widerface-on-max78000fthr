@@ -1,0 +1,33 @@
+WIDERFACE on MAX78000FTHR — Attribution & Provenance
+=====================================================
+
+This repository contains ONLY the contributions authored for this project
+(model architectures, dataset loader, training/quantization configs, network
+descriptions, deployment firmware sources, analysis scripts, and reports).
+
+It is designed to drop into clones of the official Analog Devices (formerly
+Maxim Integrated) toolchains. Files under `ai8x-training/` and
+`ai8x-synthesis/` mirror the paths they occupy inside those upstream repos.
+
+Upstream repositories (Apache-2.0) and the exact commits this work was built on:
+
+  ai8x-training    https://github.com/analogdevicesinc/ai8x-training
+                   pinned commit: 0b59a5e
+  ai8x-synthesis   https://github.com/analogdevicesinc/ai8x-synthesis
+                   pinned commit: 6e7a784
+  msdk (sdk/)      https://github.com/analogdevicesinc/msdk
+                   pinned commit: cf876ac
+
+Edits made to upstream files are NOT shipped as full files. They are provided
+as unified diffs under `patches/`, named after the file they modify. Apply them
+on top of the pinned commits above (see README "Reproducing").
+
+Third-party dependency (NOT vendored here):
+  RetinaFace (PyTorch) — used only as the KD teacher.
+  https://github.com/biubug6/Pytorch_Retinaface  (MIT)
+  `ai8x-training/models/retinaface_teacher.py` expects it cloned into
+  `ai8x-training/models/retinaface/`.
+
+The WiderFace dataset is not included. Download it from
+http://shuoyang1213.me/WIDERFACE/ and prepare it with the scripts noted in the
+README.

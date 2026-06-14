@@ -1,0 +1,17 @@
+diff --git a/parsecmd.py b/parsecmd.py
+index 93b45a1..3e795f1 100644
+--- a/parsecmd.py
++++ b/parsecmd.py
+@@ -111,6 +111,12 @@ def get_parser(model_names, dataset_names):
+                                 metavar='M', help='momentum')
+     optimizer_args.add_argument('--weight-decay', '--wd', default=1e-4, type=float,
+                                 metavar='W', help='weight decay (default: 1e-4)')
++    optimizer_args.add_argument('--head-lr-mult', default=1.0, type=float,
++                                metavar='MULT',
++                                help='LR multiplier for object-detection head params '
++                                     '(parameters whose name contains "pred_convs."). '
++                                     'Default 1.0 = uniform LR. Set to e.g. 3.33 to use '
++                                     'differential LR (heads at lr * 3.33 vs backbone at lr).')
+ 
+     parser.add_argument('--print-freq', '-p', default=10, type=int,
+                         metavar='N', help='print frequency (default: 10)')

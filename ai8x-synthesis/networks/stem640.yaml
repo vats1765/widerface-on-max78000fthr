@@ -1,0 +1,54 @@
+---
+# Fit-check v2: 640x480 RGB conv+pool stem, exit streaming at 40x30 (smaller maps).
+arch: ai85netstem640
+dataset: stem640
+layers:
+  - out_offset: 0x6000   # L0 3->16  640x480 -> 320x240  (stream)
+    processors: 0x0000000000000007
+    output_processors: 0x00000000ffff0000
+    operation: conv2d
+    kernel_size: 3x3
+    pad: 1
+    activate: ReLU
+    max_pool: 2
+    pool_stride: 2
+    streaming: true
+  - out_offset: 0x2000   # L1 16->32  -> 160x120  (stream)
+    processors: 0x00000000ffff0000
+    output_processors: 0xffffffff00000000
+    operation: conv2d
+    kernel_size: 3x3
+    pad: 1
+    activate: ReLU
+    max_pool: 2
+    pool_stride: 2
+    streaming: true
+  - out_offset: 0x6000   # L2 32->32  -> 80x60  (stream)
+    processors: 0xffffffff00000000
+    output_processors: 0x00000000ffffffff
+    operation: conv2d
+    kernel_size: 3x3
+    pad: 1
+    activate: ReLU
+    max_pool: 2
+    pool_stride: 2
+    streaming: true
+  - out_offset: 0x0000   # L3 32->64  -> 40x30  (final stream layer; needs pad - has it)
+    processors: 0x00000000ffffffff
+    output_processors: 0xffffffffffffffff
+    operation: conv2d
+    kernel_size: 3x3
+    pad: 1
+    activate: ReLU
+    max_pool: 2
+    pool_stride: 2
+    streaming: true
+  - out_offset: 0x6000   # L4 64->64  -> 20x15
+    processors: 0xffffffffffffffff
+    output_processors: 0xffffffffffffffff
+    operation: conv2d
+    kernel_size: 3x3
+    pad: 1
+    activate: ReLU
+    max_pool: 2
+    pool_stride: 2

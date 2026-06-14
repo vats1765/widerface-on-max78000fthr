@@ -1,0 +1,90 @@
+# MAX78000 Face Detector — KD from RetinaFace ResNet-50
+arch: ai85-facedet-kd
+dataset: widerface
+
+layers:
+  # Layer 0 — conv1: 3→16  74×74  [FIFO streaming]
+  - pad: 1
+    activate: ReLU
+    out_offset: 0x2000
+    processors: 0x0000000000000007
+    data_format: HWC
+    op: conv2d
+
+  # Layer 1 — pool1 + conv2: 16→32  74→37
+  - max_pool: 2
+    pool_stride: 2
+    pad: 1
+    activate: ReLU
+    out_offset: 0x0000
+    processors: 0x000000000000FFFF
+    op: conv2d
+
+  # Layer 2 — pool2 + conv3: 32→64  37→18
+  - max_pool: 2
+    pool_stride: 2
+    pad: 1
+    activate: ReLU
+    out_offset: 0x2000
+    processors: 0x00000000FFFFFFFF
+    op: conv2d
+
+  # Layer 3 — conv4: 64→64  18×18  [feat1 saved at 0x0000 for heads]
+  - pad: 1
+    activate: ReLU
+    out_offset: 0x0000
+    processors: 0xFFFFFFFFFFFFFFFF
+    op: conv2d
+
+  # Layer 4 — pool3 + conv5: 64→64  18→9  (writes 0x2000, feat1 safe)
+  - max_pool: 2
+    pool_stride: 2
+    pad: 1
+    activate: ReLU
+    out_offset: 0x2000
+    processors: 0xFFFFFFFFFFFFFFFF
+    op: conv2d
+
+  # Layer 5 — conv6: 64→64  9×9  [feat2 saved at 0x8000]
+  - pad: 1
+    activate: ReLU
+    out_offset: 0x8000
+    processors: 0xFFFFFFFFFFFFFFFF
+    op: conv2d
+
+  # Layer 6 — cls1: 64→3  18×18  1×1 on feat1
+  # Kernel stored as 3×3 (center only) — pad:1 preserves 18×18 spatial size
+  - pad: 1
+    activate: None
+    in_offset: 0x0000
+    out_offset: 0x4000
+    processors: 0xFFFFFFFFFFFFFFFF
+    output_width: 32
+    op: conv2d
+
+  # Layer 7 — reg1: 64→12  18×18  1×1 on feat1
+  - pad: 1
+    activate: None
+    in_offset: 0x0000
+    out_offset: 0x6000
+    processors: 0xFFFFFFFFFFFFFFFF
+    output_width: 32
+    op: conv2d
+
+  # Layer 8 — cls2: 64→3  9×9  1×1 on feat2
+  - pad: 1
+    activate: None
+    in_offset: 0x8000
+    out_offset: 0xA000
+    processors: 0xFFFFFFFFFFFFFFFF
+    output_width: 32
+    op: conv2d
+
+  # Layer 9 — reg2: 64→12  9×9  1×1 on feat2
+  - pad: 1
+    activate: None
+    in_offset: 0x8000
+    out_offset: 0xC000
+    processors: 0xFFFFFFFFFFFFFFFF
+    output_width: 32
+    op: conv2d

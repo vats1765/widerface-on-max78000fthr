@@ -1,0 +1,307 @@
+---
+# HWC (little data) configuration for FaceDetection v2 -- Option D (20 layers)
+#
+# KEY ARCHITECTURAL CHANGE vs original facedet: maxpool moved from fire9 to
+# fire5. This drops the backbone resolution to 28x21 starting at fire6 instead
+# of fire9, which slashes per-instance bytes for the widened fire6/fire7 from
+# 0x4980 (=56*42*8) to 0x1260 (=28*21*8), enabling Phase A widening to coexist
+# with fire4 buffer preservation at 0x5800.
+#
+# Backbone (Phase A + Phase D widening):
+#   Layer  4 (fire5):     64 -> 64  WITH MAXPOOL (56x42 -> 28x21)  NEW pool position
+#   Layer  5 (fire6):     64 -> 96  at 28x21  (widened)
+#   Layer  6 (fire7):     96 -> 128 at 28x21  (widened)
+#   Layer  7 (fire8):     128 -> 32 at 28x21
+#   Layer  8 (fire9):     32 -> 48  at 28x21  NO MAXPOOL (already pooled)
+#   Layer  9 (fire10):    48 -> 48  WITH MAXPOOL (28x21 -> 14x10)
+#   Layer 10 (conv12_1):  48 -> 24  at 14x10
+#   Layer 11 (conv12_2):  24 -> 16  WITH MAXPOOL (14x10 -> 7x5)
+#
+# Detection heads -- 4 scales:
+#   Layer 12 (loc_fire4)    56x42 -- small-face      (input: backbone_conv4)
+#   Layer 13 (loc_fire9)    28x21 -- medium-face     (input: backbone_conv9)
+#   Layer 14 (loc_fire10)   14x10 -- medium-large    (input: backbone_conv10)
+#   Layer 15 (loc_conv12_2)  7x5  -- large-face      (input: conv12_2)
+#   Layers 16-19: cl_* mirror (classification heads)
+#
+# Per-instance data memory verification (MAX78000: 32 KiB/instance, README §1085):
+#   Worst moment is fire7 compute: fire4 (0x24C0) + fire6 alive (0x1260) + fire7
+#   writing (0x1260) = 0x4980 / 0x8000  fits.
+#
+# Per-processor weight memory verification (MAX78000: 768 kernels/proc):
+#   Busiest proc (16) = 732 / 768  fits.
+#
+# Detection head out_offset stagger -- LOC heads on procs 0-7, CL on 8-11.
+# Per-instance size = H*W*4 (8ch/4ch on 8/4 procs gives 4ch/4ch per instance =
+# 1 word/pos = 4 bytes/pos):
+#   loc/cl_fire4    @ 0x0000  size 0x24C0 (56*42*4)
+#   loc/cl_fire9    @ 0x24C0  size 0x0930 (28*21*4)
+#   loc/cl_fire10   @ 0x2DF0  size 0x0230 (14*10*4)
+#   loc/cl_conv12_2 @ 0x3020  size 0x008C (7*5*4)
+#
+# Multi-pass details (per ai8x-synthesis README §"Data, Weights, and Processors"):
+#   96  channels: 2 passes x 48 procs  (96/2=48; mask = procs 0-47)
+#   128 channels: 2 passes x 64 procs  (128/2=64; mask = all 64 procs)
+#   64  channels: 1 pass  x 64 procs   (mask = all 64 procs)
+
+arch: ai85tinierssdfacev2
+dataset: WiderFace_FaceDetection
+
+layers:
+
+  # Layer 0: fire1 — 3 -> 16, streaming, maxpool 2
+  - out_offset: 0x2000
+    in_offset: 0x0000
+    processors: 0x0000000000000007            # 3 input channels (RGB)
+    output_processors: 0x00000000ffff0000     # 16 output channels at procs 16-31
+    operation: conv2d
+    kernel_size: 3x3
+    pad: 1
+    activate: ReLU
+    max_pool: 2
+    streaming: true
+    pool_stride: 2
+
+  # Layer 1: fire2 — 16 -> 32, streaming, maxpool 2
+  - out_offset: 0x4000
+    in_offset: 0x2000
+    processors: 0x00000000ffff0000
+    output_processors: 0xffffffff00000000     # 32 output channels at procs 32-63
+    operation: conv2d
+    kernel_size: 3x3
+    pad: 1
+    activate: ReLU
+    max_pool: 2
+    streaming: true
+    pool_stride: 2
+
+  # Layer 2: fire3 — 32 -> 64
+  - out_offset: 0x3000
+    in_offset: 0x4000
+    processors: 0xffffffff00000000
+    output_processors: 0xffffffffffffffff     # 64 output channels at all 64 procs
+    operation: conv2d
+    kernel_size: 3x3
+    pad: 1
+    activate: ReLU
+
+  # Layer 3: fire4 — 64 -> 64  (named — needed as detection-head input)
+  # Output stored at 0x5800 (RESERVED address) so it survives the ping-pong
+  # writes from fire5/fire6/fire7/fire8 until loc_fire4/cl_fire4 read it
+  # at Layer 12/15. fire4 needs 56*42 spatial × 4 ch/tile = 9408 B per tile;
+  # 0x5800 + 0x24C0 = 0x7CC0 fits in 32 KiB per-tile budget (0x8000).
+  - name: backbone_conv4
+    out_offset: 0x5800
+    in_offset: 0x3000
+    processors: 0xffffffffffffffff
+    output_processors: 0xffffffffffffffff
+    operation: conv2d
+    kernel_size: 3x3
+    pad: 1
+    activate: ReLU
+
+  # Layer 4: fire5 -- 64 -> 64 WITH MAXPOOL (Option D: maxpool moved from
+  # fire9 to here, so fire6/7/8 process at 28x21 instead of 56x42. This makes
+  # per-instance bytes for fire6 widened (96 ch) drop from 0x4980 to 0x1260,
+  # enabling Phase A widening to coexist with fire4 preservation at 0x5800.)
+  - out_offset: 0x3000
+    in_offset: 0x5800
+    processors: 0xffffffffffffffff
+    output_processors: 0xffffffffffffffff
+    operation: conv2d
+    kernel_size: 3x3
+    pad: 1
+    activate: ReLU
+    max_pool: 2
+    pool_stride: 2
+
+  # Layer 5: fire6 — 64 -> 96  (widened)
+  # 96 ch = 2 passes x 48 procs (per ai8x multi-pass rule)
+  - out_offset: 0x0000
+    in_offset: 0x3000
+    processors: 0xffffffffffffffff            # 64 input ch, 1 pass
+    output_processors: 0x0000ffffffffffff     # 48 procs per pass x 2 passes = 96 ch
+    operation: conv2d
+    kernel_size: 3x3
+    pad: 1
+    activate: ReLU
+
+  # Layer 6: fire7 — 96 -> 128  (widened)
+  # input 96 ch = 2 passes x 48 procs; output 128 ch = 2 passes x 64 procs
+  - out_offset: 0x3000
+    in_offset: 0x0000
+    processors: 0x0000ffffffffffff            # 48 procs (matches fire6's output mask)
+    output_processors: 0xffffffffffffffff     # 64 procs x 2 passes = 128 ch
+    operation: conv2d
+    kernel_size: 3x3
+    pad: 1
+    activate: ReLU
+
+  # Layer 7: fire8 — 128 -> 32  (bottleneck)
+  - name: backbone_conv8
+    out_offset: 0x0000
+    in_offset: 0x3000
+    processors: 0xffffffffffffffff            # 64 procs (matches fire7's output mask)
+    output_processors: 0x00000000ffffffff     # 32 output channels at procs 0-31
+    operation: conv2d
+    kernel_size: 3x3
+    pad: 1
+    activate: ReLU
+
+  # Layer 8: fire9 -- 32 -> 48  (Option D: NO maxpool, since fire5 already pooled.
+  # Input is at 28x21 already, output stays at 28x21.)
+  # Output routed to procs 16-63 (48 procs, single pass) to skip proc 0
+  # which is fully loaded by widened backbone (fire6/fire7/fire8).
+  - name: backbone_conv9
+    out_offset: 0x3000
+    in_offset: 0x0000
+    processors: 0x00000000ffffffff            # 32 input channels at procs 0-31
+    output_processors: 0xffffffffffff0000     # 48 output channels at procs 16-63
+    operation: conv2d
+    kernel_size: 3x3
+    pad: 1
+    activate: ReLU
+
+  # Layer 9: fire10 — 48 -> 48  (Phase D middle widening, maxpool 2)
+  - name: backbone_conv10
+    out_offset: 0x1E70
+    in_offset: 0x3000
+    processors: 0xffffffffffff0000            # 48 input channels at procs 16-63
+    output_processors: 0xffffffffffff0000     # 48 output channels at procs 16-63
+    operation: conv2d
+    kernel_size: 3x3
+    pad: 1
+    activate: ReLU
+    max_pool: 2
+    pool_stride: 2
+
+  # Layer 10: conv12_1 — 48 -> 24  (Phase D middle)
+  # Output narrowed to 24 procs at 40-63 to keep load away from proc 0
+  - name: conv12_1
+    out_offset: 0x0080
+    in_offset: 0x1E70
+    processors: 0xffffffffffff0000            # 48 input channels at procs 16-63
+    output_processors: 0xffffff0000000000     # 24 output channels at procs 40-63
+    operation: conv2d
+    kernel_size: 3x3
+    pad: 1
+    activate: ReLU
+
+  # Layer 11: conv12_2 — 24 -> 16  (narrows to 16 for detection head, maxpool 2)
+  - name: conv12_2
+    out_offset: 0x2080
+    in_offset: 0x0080
+    processors: 0xffffff0000000000            # 24 input channels at procs 40-63
+    output_processors: 0x0000ffff00000000     # 16 output channels at procs 32-47
+    operation: conv2d
+    kernel_size: 3x3
+    pad: 1
+    activate: ReLU
+    max_pool: 2
+    pool_stride: 2
+
+  # Layer 12: loc_fire4 — NEW Phase B detection head from fire4 output (64 ch)
+  # Output: 8 channels (2 anchors x 4 box coords)
+  - out_offset: 0x0000
+    in_offset: 0x5800                          # fire4 output preserved at 0x5800
+    processors: 0xffffffffffffffff             # 64 input channels (fire4)
+    output_processors: 0x00000000000000ff      # 8 output channels at procs 0-7
+    operation: conv2d
+    kernel_size: 3x3
+    pad: 1
+    in_sequences: backbone_conv4
+    output: true
+    activate: None
+
+  # Layer 13: loc_fire9 -- detection head from fire9 (48 ch at procs 16-63)
+  # out_offset 0x24C0 = 56*42*4: immediately after loc_fire4 (per-instance size for
+  # 8ch on procs 0-7 = 4 ch/instance = 1 word/pos = HxWx4 bytes/instance).
+  - out_offset: 0x24C0
+    in_offset: 0x3000                          # fire9 output (Layer 8)
+    processors: 0xffffffffffff0000             # 48 input channels at procs 16-63
+    output_processors: 0x00000000000000ff      # 8 output channels at procs 0-7
+    operation: conv2d
+    kernel_size: 3x3
+    pad: 1
+    in_sequences: backbone_conv9
+    output: true
+    activate: None
+
+  # Layer 14: loc_fire10 -- NEW detection head from fire10 (48 ch at procs 16-63)
+  # 14x10 grid fills the scale gap between fire9 (28x21) and conv12_2 (7x5).
+  # out_offset 0x2DF0 = 0x24C0 + 0x930 (28*21*4): after loc_fire9's per-instance data.
+  - out_offset: 0x2DF0
+    in_offset: 0x1E70                          # fire10 output (Layer 9)
+    processors: 0xffffffffffff0000             # 48 input channels at procs 16-63
+    output_processors: 0x00000000000000ff      # 8 output channels at procs 0-7
+    operation: conv2d
+    kernel_size: 3x3
+    pad: 1
+    in_sequences: backbone_conv10
+    output: true
+    activate: None
+
+  # Layer 15: loc_conv12_2 -- detection head from conv12_2 (16 ch at procs 32-47)
+  # out_offset 0x3020 = 0x2DF0 + 0x230 (14*10*4): after loc_fire10's per-instance data.
+  - out_offset: 0x3020
+    in_offset: 0x2080                          # conv12_2 output (Layer 11)
+    processors: 0x0000ffff00000000             # 16 input channels at procs 32-47
+    output_processors: 0x00000000000000ff      # 8 output channels at procs 0-7
+    operation: conv2d
+    kernel_size: 3x3
+    pad: 1
+    in_sequences: conv12_2
+    output: true
+    activate: None
+
+  # Layer 16: cl_fire4 — classification head from fire4 (64 ch)
+  # Output: 4 channels (2 anchors x 2 classes)
+  - out_offset: 0x0000
+    in_offset: 0x5800                          # fire4 output preserved at 0x5800
+    processors: 0xffffffffffffffff
+    output_processors: 0x0000000000000f00      # 4 output channels at procs 8-11
+    operation: conv2d
+    kernel_size: 3x3
+    pad: 1
+    in_sequences: backbone_conv4
+    output: true
+    activate: None
+
+  # Layer 17: cl_fire9 -- classification head from fire9 (48 ch at procs 16-63)
+  # out_offset 0x24C0: mirrors loc_fire9; procs 8-11 are different tiles so no collision
+  - out_offset: 0x24C0
+    in_offset: 0x3000
+    processors: 0xffffffffffff0000             # 48 input channels at procs 16-63
+    output_processors: 0x0000000000000f00      # 4 output channels at procs 8-11
+    operation: conv2d
+    kernel_size: 3x3
+    pad: 1
+    in_sequences: backbone_conv9
+    output: true
+    activate: None
+
+  # Layer 18: cl_fire10 -- NEW classification head from fire10 (48 ch at procs 16-63)
+  # out_offset 0x2DF0: mirrors loc_fire10; procs 8-11 are different tiles so no collision
+  - out_offset: 0x2DF0
+    in_offset: 0x1E70                          # fire10 output (Layer 9)
+    processors: 0xffffffffffff0000             # 48 input channels at procs 16-63
+    output_processors: 0x0000000000000f00      # 4 output channels at procs 8-11
+    operation: conv2d
+    kernel_size: 3x3
+    pad: 1
+    in_sequences: backbone_conv10
+    output: true
+    activate: None
+
+  # Layer 19: cl_conv12_2 -- classification head from conv12_2 (16 ch at procs 32-47)
+  # out_offset 0x3020: mirrors loc_conv12_2; procs 8-11 vs 0-7 = different tiles, no collision
+  - out_offset: 0x3020
+    in_offset: 0x2080
+    processors: 0x0000ffff00000000             # 16 input channels at procs 32-47
+    output_processors: 0x0000000000000f00      # 4 output channels at procs 8-11
+    operation: conv2d
+    kernel_size: 3x3
+    pad: 1
+    in_sequences: conv12_2
+    output: true
+    activate: None
